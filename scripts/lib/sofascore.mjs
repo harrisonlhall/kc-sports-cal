@@ -25,9 +25,15 @@ async function sofaGet(path) {
   return result;
 }
 
+const FINISHED = new Set(["finished", "ended"]);
+const DROPPED = new Set(["postponed", "canceled", "cancelled", "abandoned", "walkover"]);
+
+function statusType(event) {
+  return String(event.status?.type || "").toLowerCase();
+}
+
 function finishedNote(event, home) {
-  const type = event.status?.type;
-  if (type !== "finished" && type !== "ended") return "";
+  if (!FINISHED.has(statusType(event))) return "";
   const homeScore = event.homeScore?.current;
   const awayScore = event.awayScore?.current;
   if (homeScore == null || awayScore == null) return "";
@@ -46,6 +52,8 @@ function mapTeamEvent(raw, team) {
   const competition = raw.tournament?.name || raw.tournament?.uniqueTournament?.name || "";
   const start = new Date(raw.startTimestamp * 1000);
   if (Number.isNaN(start.getTime())) return null;
+  const status = statusType(raw);
+  const postponed = DROPPED.has(status);
   return {
     uid: `sofa-${team.key}-${raw.id}`,
     sofaId: raw.id,
@@ -59,8 +67,10 @@ function mapTeamEvent(raw, team) {
     end: hoursAfter(start, team.durationH),
     location: "",
     broadcast: team.fallbackBroadcast || "",
-    note: finishedNote(raw, home),
+    note: postponed ? "" : finishedNote(raw, home),
     timeValid: true,
+    postponed,
+    completed: FINISHED.has(status),
     source: "sofascore",
   };
 }

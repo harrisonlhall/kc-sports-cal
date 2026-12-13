@@ -75,6 +75,25 @@ function finishNote(me, opp, completed) {
   return `Final: ${mine}-${theirs}`;
 }
 
+function classifyStatusType(type) {
+  if (!type) return { completed: false, postponed: false };
+  const name = String(type.name || type.description || "").toUpperCase();
+  if (/POSTPONED|CANCELED|CANCELLED|ABANDONED/.test(name)) return { completed: false, postponed: true };
+  const completed = type.completed === true || type.state === "post";
+  return { completed, postponed: false };
+}
+
+async function classifyCoreStatus(raw, block) {
+  let type = block?.status?.type;
+  const start = Date.parse(raw?.date || block?.date || "");
+  const relevant = Number.isFinite(start) && start > Date.now() - 21 * 86400_000;
+  if (!type && relevant && block?.status?.$ref) {
+    const response = await getCore(block.status.$ref);
+    type = response.data?.type;
+  }
+  return classifyStatusType(type);
+}
+
 function fromNames(name, team, homeHint) {
   const parts = splitMatchup(name || "");
   if (!parts) return { opponent: undefined, home: homeHint ?? true };
@@ -105,6 +124,8 @@ function makeEvent(team, fields) {
     broadcast: fields.broadcast || team.fallbackBroadcast || "",
     note: fields.note || "",
     timeValid: fields.timeValid !== false,
+    postponed: fields.postponed === true,
+    completed: fields.completed === true,
     source: "espn",
     broadcastRef: fields.broadcastRef || "",
   };
@@ -124,7 +145,7 @@ function parseSiteEvent(raw, team, pageTeamId, competition) {
   const opponent = cleanTeamName(
     opponentSide?.team?.displayName || opponentSide?.team?.shortDisplayName || fromNames(raw.name || "", team, home).opponent || "",
   );
-  const completed = competitionBlock?.status?.type?.completed === true;
+  const status = classifyStatusType(competitionBlock?.status?.type);
   const timeValid = raw.timeValid !== false && competitionBlock.timeValid !== false;
   return makeEvent(team, {
     uid: `espn-${team.key}-${raw.id}`,
@@ -134,8 +155,10 @@ function parseSiteEvent(raw, team, pageTeamId, competition) {
     start,
     location: venueOf(competitionBlock.venue),
     broadcast: broadcastsOf(competitionBlock),
-    note: finishNote(me, opponentSide, completed),
+    note: status.postponed ? "" : finishNote(me, opponentSide, status.completed),
     timeValid,
+    postponed: status.postponed,
+    completed: status.completed,
   });
 }
 
@@ -183,29 +206,29 @@ async function fetchCoreSeason(team, sport, league, teamId, season, competition)
     const response = await getCore(ref);
     return response.ok ? response.data : null;
   });
-  const events = [];
-  for (const raw of raws) {
-    if (!raw?.id || !raw.date) continue;
+  const events = await mapPool(raws, 6, async (raw) => {
+    if (!raw?.id || !raw.date) return null;
     const block = raw.competitions?.[0];
     const competitors = block?.competitors || [];
     const me = competitors.find((competitor) => String(competitor.id) === String(teamId));
     const named = fromNames(raw.name || "", team, me ? me.homeAway === "home" : undefined);
     const home = me ? me.homeAway === "home" : named.home;
     const timeValid = raw.timeValid !== false && block?.timeValid !== false;
-    events.push(
-      makeEvent(team, {
-        uid: `espn-${team.key}-${raw.id}`,
-        opponent: named.opponent,
-        home,
-        competition: competition || team.league,
-        start: new Date(raw.date),
-        location: venueOf(block?.venue),
-        timeValid,
-        broadcastRef: typeof block?.broadcasts === "string" ? block.broadcasts : block?.broadcasts?.$ref || "",
-      }),
-    );
-  }
-  return { ok: true, events: events.filter((event) => !Number.isNaN(event.start.getTime())) };
+    const status = await classifyCoreStatus(raw, block);
+    return makeEvent(team, {
+      uid: `espn-${team.key}-${raw.id}`,
+      opponent: named.opponent,
+      home,
+      competition: competition || team.league,
+      start: new Date(raw.date),
+      location: venueOf(block?.venue),
+      timeValid,
+      postponed: status.postponed,
+      completed: status.completed,
+      broadcastRef: typeof block?.broadcasts === "string" ? block.broadcasts : block?.broadcasts?.$ref || "",
+    });
+  });
+  return { ok: true, events: events.filter((event) => event && !Number.isNaN(event.start.getTime())) };
 }
 
 async function fetchCoreTeam(team, spec) {

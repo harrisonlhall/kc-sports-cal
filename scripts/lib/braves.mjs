@@ -95,7 +95,10 @@ function sameBravesGame(left, right) {
  * league list matches the published Lowland League West fixtures.
  */
 export function mergeBraves(team, groups) {
-  const pool = groups.flat().sort((a, b) => a.start - b.start);
+  const pool = groups
+    .flat()
+    .filter((event) => !event.postponed)
+    .sort((a, b) => a.start - b.start);
   const used = new Set();
   const merged = [];
   for (let index = 0; index < pool.length; index += 1) {

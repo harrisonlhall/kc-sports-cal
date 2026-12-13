@@ -3,8 +3,8 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { fetchBravesOfficial, mergeBraves } from "./lib/braves.mjs";
 import { fetchEspn } from "./lib/espn.mjs";
-import { buildIcs } from "./lib/ics.mjs";
-import { applyCachedUids, chooseEvents, mergeEspnAndSofa } from "./lib/merge.mjs";
+import { buildIcs, scrubPrematureFinal } from "./lib/ics.mjs";
+import { applyCachedUids, chooseEvents, mergeEspnAndSofa, omitSuperseded } from "./lib/merge.mjs";
 import { chicagoParts, reviveEvent, serializeEvent } from "./lib/match.mjs";
 import { fetchSofaF1, fetchSofaTeam, fillSofaVenues } from "./lib/sofascore.mjs";
 import { ALL_KEYS, PROLONGED_MS, TEAMS, teamByKey } from "./lib/teams.mjs";
@@ -58,7 +58,9 @@ async function liveEvents(team) {
     if (!official.ok) warnings.push(`club site: ${official.error || "failed"}`);
     if (!sofa.ok) warnings.push(`sofascore: ${sofa.error || "failed"}`);
     if (!tsdb.ok && !tsdb.skipped) warnings.push(`thesportsdb: ${tsdb.error || "failed"}`);
-    const events = mergeBraves(team, [official.events || [], sofa.events || [], tsdb.events || []]);
+    const groups = [official.events || [], sofa.events || [], tsdb.events || []];
+    const postponed = groups.flat().filter((event) => event.postponed);
+    const events = omitSuperseded(mergeBraves(team, groups), postponed);
     const fresh = official.ok || sofa.ok || tsdb.ok;
     const source = [
       sofa.ok && sofa.events?.length ? "sofascore" : null,
@@ -67,7 +69,7 @@ async function liveEvents(team) {
     ]
       .filter(Boolean)
       .join("+");
-    return { events, fresh, source: source || "none", corrected: 0, warnings };
+    return { events, postponed, fresh, source: source || "none", corrected: 0, warnings };
   }
 
   const espn = await fetchEspn(team);
@@ -80,6 +82,7 @@ async function liveEvents(team) {
   if (!espn.ok && !espn.skipped) warnings.push(`espn: ${espn.error || "failed"}`);
   if (!sofa.ok && !sofa.skipped) warnings.push(`sofascore: ${sofa.error || "failed"}`);
 
+  const postponed = [...(espn.events || []), ...(sofa.events || [])].filter((event) => event.postponed);
   let merged = mergeEspnAndSofa(team, espn.events || [], sofa.events || []);
   let sourceParts = [
     espn.ok && !espn.skipped && (espn.events.length || sofa.events.length === 0) ? "espn" : null,
@@ -90,14 +93,17 @@ async function liveEvents(team) {
   if (upcoming === 0 && team.tsdbId && (!espn.ok || !sofa.ok)) {
     const tsdb = await fetchTheSportsDb(team);
     if (tsdb.events.length) {
+      postponed.push(...tsdb.events.filter((event) => event.postponed));
       merged = mergeEspnAndSofa(team, merged.events, tsdb.events);
       sourceParts.push("thesportsdb");
     } else if (!tsdb.ok) warnings.push(`thesportsdb: ${tsdb.error || "failed"}`);
   }
 
   const fresh = Boolean((espn.ok && !espn.skipped) || (sofa.ok && !sofa.skipped && sofa.events.length));
+  merged.events = omitSuperseded(merged.events, postponed);
   return {
     events: merged.events,
+    postponed,
     fresh,
     source: sourceParts.join("+") || "none",
     corrected: merged.corrected,
@@ -148,12 +154,13 @@ async function main() {
     try {
       live = await liveEvents(team);
     } catch (error) {
-      live = { events: [], fresh: false, source: "none", corrected: 0, warnings: [error.message || String(error)] };
+      live = { events: [], postponed: [], fresh: false, source: "none", corrected: 0, warnings: [error.message || String(error)] };
     }
     const cachedRaw = (previous[team.key]?.events || []).map(reviveEvent);
     applyCachedUids(live.events, cachedRaw);
-    const choice = chooseEvents(live.events, cachedRaw);
+    const choice = chooseEvents(live.events, cachedRaw, live.postponed);
     const events = choice.events.sort((a, b) => a.start - b.start || a.uid.localeCompare(b.uid));
+    for (const event of events) scrubPrematureFinal(event);
     if (choice.stale) {
       for (const event of events) {
         if (!event.broadcast) event.broadcast = team.fallbackBroadcast || "";
