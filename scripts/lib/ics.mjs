@@ -43,6 +43,21 @@ export function fold(line) {
   return parts.join("\r\n");
 }
 
+/** A kickoff that has not happened yet cannot carry a final score. */
+export function scrubPrematureFinal(event, now = Date.now()) {
+  if (!event?.note) return event;
+  if (event.start.getTime() <= now && !event.postponed) return event;
+  event.note = String(event.note)
+    .split(" · ")
+    .filter((part) => !part.startsWith("Final:"))
+    .join(" · ");
+  return event;
+}
+
+export function publishNote(event, now = Date.now()) {
+  return scrubPrematureFinal({ ...event }, now).note || null;
+}
+
 export function buildIcs(events, calName) {
   const stamp = icsDate(new Date());
   const lines = [
@@ -67,7 +82,7 @@ export function buildIcs(events, calName) {
       `Where to watch: ${event.broadcast ?? "TBD"}`,
       event.location ? `Venue: ${event.location}` : null,
       event.competition ? `Competition: ${event.competition}` : null,
-      event.note || null,
+      publishNote(event),
       meta ? `League: ${meta.league}` : null,
     ]
       .filter(Boolean)

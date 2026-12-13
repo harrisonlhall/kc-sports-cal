@@ -51,7 +51,13 @@ export async function fetchTheSportsDb(team) {
       if (!start) continue;
       const home = nameIsUs(homeName, team.names);
       const opponent = cleanTeamName(home ? awayName : homeName);
-      const done = row.intHomeScore != null && row.intHomeScore !== "";
+      const status = String(row.strStatus || "").toLowerCase();
+      const postponed =
+        row.strPostponed === "yes" ||
+        status.includes("postpon") ||
+        status.includes("cancel") ||
+        status.includes("abandon");
+      const done = !postponed && row.intHomeScore != null && row.intHomeScore !== "";
       events.push({
         uid: `tsdb-${team.key}-${row.idEvent}`,
         team: team.key,
@@ -66,6 +72,8 @@ export async function fetchTheSportsDb(team) {
         broadcast: team.fallbackBroadcast || "",
         note: done ? `Final: ${home ? row.intHomeScore : row.intAwayScore}-${home ? row.intAwayScore : row.intHomeScore}` : "",
         timeValid: true,
+        postponed,
+        completed: done,
         source: "thesportsdb",
       });
     }
